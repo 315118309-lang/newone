@@ -6,7 +6,9 @@ class PKOCalculator {
         this.initializeElements();
         this.attachEventListeners();
         this.applyTranslations();
-        this.calculateBounty(); // Initial calculation
+        this.loadOpponentPreset('standard');
+        this.applyOpponentRange();
+        this.calculateBounty();
     }
 
     initializeElements() {
@@ -23,6 +25,16 @@ class PKOCalculator {
         this.formulaTextElement = document.getElementById('formulaText');
         this.equityResultElement = document.getElementById('equityResultValue');
         this.equityFormulaTextElement = document.getElementById('equityFormulaText');
+
+        this.targetEquityInput = document.getElementById('targetEquityPercent');
+        this.rangeTextOutput = document.getElementById('rangeTextOutput');
+        this.rangeMatrixContainer = document.getElementById('rangeMatrixContainer');
+        this.rangeModeTextBtn = document.getElementById('rangeModeText');
+        this.rangeModeMatrixBtn = document.getElementById('rangeModeMatrix');
+        this.opponentPresetSelect = document.getElementById('opponentRangePreset');
+        this.opponentRangeInput = document.getElementById('opponentRangeInput');
+        this.applyOpponentRangeBtn = document.getElementById('applyOpponentRange');
+        this.currentOpponentCombos = null;
 
         // Validation state
         this.isValid = true;
@@ -52,6 +64,24 @@ class PKOCalculator {
             input.addEventListener('blur', (e) => {
                 this.handleInputBlur(e);
             });
+        });
+
+        this.targetEquityInput?.addEventListener('input', () => {
+            this.updateRangeAdvisor();
+        });
+
+        this.rangeModeTextBtn?.addEventListener('click', () => {
+            this.setRangeMode('text');
+        });
+        this.rangeModeMatrixBtn?.addEventListener('click', () => {
+            this.setRangeMode('matrix');
+        });
+        this.applyOpponentRangeBtn?.addEventListener('click', () => {
+            this.applyOpponentRange();
+        });
+        this.opponentPresetSelect?.addEventListener('change', () => {
+            this.loadOpponentPreset(this.opponentPresetSelect.value);
+            this.updateRangeAdvisor();
         });
 
         // Add keyboard shortcuts
@@ -216,6 +246,11 @@ class PKOCalculator {
                 this.equityFormulaTextElement.textContent = equityFormulaStr;
             }
 
+            if (this.targetEquityInput) {
+                this.targetEquityInput.value = (equity * 100).toFixed(2);
+            }
+            this.updateRangeAdvisor();
+
         } catch (error) {
             console.error('Calculation error:', error);
             this.displayError('Calculation error occurred');
@@ -289,6 +324,20 @@ class PKOCalculator {
                 equity_calc_label: '权益计算：',
                 info_core_title: '核心法则',
                 info_core_desc: '1个初始赏金 ≈ 初始筹码的25%'
+                ,range_title: '📊 范围建议'
+                ,target_equity_label: '目标权益%'
+                ,mode_text: '文字'
+                ,mode_matrix: '矩阵'
+                ,range_explain_label: '计算依据'
+                ,range_explain_text: '基于对手指定范围的加权平均胜率，选取不低于目标值的牌型组合。'
+                ,opponent_preset_label: '对手范围预设'
+                ,opponent_custom_label: '自定义对手范围'
+                ,apply_range: '应用范围'
+                ,preset_standard: '标准'
+                ,preset_tight: '紧'
+                ,preset_loose: '松'
+                ,preset_push15: 'Push 15bb'
+                ,preset_random: '随机'
             },
             en: {
                 app_title: 'PKO Calculator',
@@ -310,6 +359,20 @@ class PKOCalculator {
                 equity_calc_label: 'Equity Calculation:',
                 info_core_title: 'Core Rule',
                 info_core_desc: '1 starting bounty ≈ 25% of starting chips'
+                ,range_title: '📊 Range Advisory'
+                ,target_equity_label: 'Target Equity %'
+                ,mode_text: 'Text'
+                ,mode_matrix: 'Matrix'
+                ,range_explain_label: 'Basis'
+                ,range_explain_text: 'Select combos meeting the target equity based on weighted average vs selected opponent range.'
+                ,opponent_preset_label: 'Opponent Preset'
+                ,opponent_custom_label: 'Custom Range'
+                ,apply_range: 'Apply Range'
+                ,preset_standard: 'Standard'
+                ,preset_tight: 'Tight'
+                ,preset_loose: 'Loose'
+                ,preset_push15: 'Push 15bb'
+                ,preset_random: 'Random'
             }
         }[this.lang];
 
@@ -317,6 +380,266 @@ class PKOCalculator {
             const key = el.getAttribute('data-i18n');
             if (dict[key]) el.textContent = dict[key];
         });
+    }
+
+    runTests() {
+        const t0 = performance.now();
+        this.renderRangeMatrix(0);
+        const t1 = performance.now();
+        const perfOk = (t1 - t0) < 500;
+        const boundaryAll = this.renderRangeTextCheck(0).count === 169;
+        const boundaryNone = this.renderRangeTextCheck(100).count === 0;
+        const sampleInclude = this.preflopEquity('AKo') >= 60;
+        this.loadOpponentPreset('tight');
+        this.applyOpponentRange();
+        const eqVsTight = this.equityVsSelectedRange('AKo');
+        this.loadOpponentPreset('random');
+        this.applyOpponentRange();
+        const eqVsRandom = this.equityVsSelectedRange('AKo');
+        const rangeEffect = eqVsRandom >= eqVsTight;
+        const results = { perfOk, boundaryAll, boundaryNone, sampleInclude, rangeEffect };
+        const ok = Object.values(results).every(Boolean);
+        const el = document.createElement('div');
+        el.style.display = 'none';
+        el.id = 'rangeTestSummary';
+        el.textContent = JSON.stringify(results);
+        document.body.appendChild(el);
+        return ok;
+    }
+
+    renderRangeTextCheck(threshold) {
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        let count = 0;
+        for (let r = 0; r < ranks.length; r++) {
+            for (let c = 0; c < ranks.length; c++) {
+                const hi = ranks[r];
+                const lo = ranks[c];
+                const isPair = hi === lo;
+                const isSuited = r < c;
+                const combo = isPair ? hi+hi : hi + lo + (isSuited ? 's' : 'o');
+                const eq = this.preflopEquity(combo);
+                if (eq >= threshold) count++;
+            }
+        }
+        return { count };
+    }
+
+    setRangeMode(mode) {
+        if (mode === 'text') {
+            this.rangeModeTextBtn.classList.add('active');
+            this.rangeModeMatrixBtn.classList.remove('active');
+            this.rangeTextOutput.style.display = 'block';
+            this.rangeMatrixContainer.style.display = 'none';
+        } else {
+            this.rangeModeMatrixBtn.classList.add('active');
+            this.rangeModeTextBtn.classList.remove('active');
+            this.rangeTextOutput.style.display = 'none';
+            this.rangeMatrixContainer.style.display = 'grid';
+        }
+    }
+
+    updateRangeAdvisor() {
+        const threshold = Math.max(0, Math.min(100, parseFloat(this.targetEquityInput?.value || '0')));
+        this.renderRangeMatrix(threshold);
+        this.renderRangeText(threshold);
+        if (!this.rangeModeTextBtn.classList.contains('active') && !this.rangeModeMatrixBtn.classList.contains('active')) {
+            this.setRangeMode('matrix');
+        }
+    }
+
+    renderRangeMatrix(threshold) {
+        if (!this.rangeMatrixContainer) return;
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        const frag = document.createDocumentFragment();
+        this.rangeMatrixContainer.innerHTML = '';
+        for (let r = 0; r < ranks.length; r++) {
+            for (let c = 0; c < ranks.length; c++) {
+                const isPair = r === c;
+                const isSuited = r < c;
+                const hiIdx = Math.min(r, c);
+                const loIdx = Math.max(r, c);
+                const hi = ranks[hiIdx];
+                const lo = ranks[loIdx];
+                const combo = isPair ? hi+hi : hi + lo + (isSuited ? 's' : 'o');
+                const eq = this.equityVsSelectedRange(combo);
+                const cell = document.createElement('div');
+                cell.className = 'range-cell' + (eq >= threshold ? ' selected' : '');
+                const label = document.createElement('div');
+                label.className = 'label';
+                label.textContent = combo;
+                cell.appendChild(label);
+                frag.appendChild(cell);
+            }
+        }
+        this.rangeMatrixContainer.appendChild(frag);
+    }
+
+    renderRangeText(threshold) {
+        if (!this.rangeTextOutput) return;
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        const selected = [];
+        for (let r = 0; r < ranks.length; r++) {
+            for (let c = 0; c < ranks.length; c++) {
+                const isPair = r === c;
+                const isSuited = r < c;
+                const hiIdx = Math.min(r, c);
+                const loIdx = Math.max(r, c);
+                const hi = ranks[hiIdx];
+                const lo = ranks[loIdx];
+                const combo = isPair ? hi+hi : hi + lo + (isSuited ? 's' : 'o');
+                const eq = this.equityVsSelectedRange(combo);
+                if (eq >= threshold) selected.push({ combo, eq });
+            }
+        }
+        selected.sort((a,b)=> b.eq - a.eq);
+        const text = this.groupCombos(selected.map(x=>x.combo));
+        this.rangeTextOutput.textContent = text;
+    }
+
+    loadOpponentPreset(key) {
+        const presets = {
+            standard: '66+, ATs+, KJs+, QJs, AJo+, KQo',
+            tight: '77+, AJs+, KQs, AQo+',
+            loose: '55+, A9s+, KTs+, QTs+, JTs, ATo+, KJo+, QJo',
+            push15: '22+, A2s+, K9s+, Q9s+, J9s+, T9s, A2o+, KTo+, QTo+, JTo',
+            random: ''
+        };
+        const val = presets[key] || presets.standard;
+        this.opponentRangeInput.value = val;
+        this.currentOpponentCombos = null;
+    }
+
+    applyOpponentRange() {
+        this.currentOpponentCombos = this.parseRange(this.opponentRangeInput.value || '');
+        this.updateRangeAdvisor();
+    }
+
+    equityVsSelectedRange(hero) {
+        const combos = this.currentOpponentCombos || this.parseRange(this.opponentRangeInput?.value || '');
+        if (!combos || combos.length===0) return this.preflopEquity(hero);
+        let sum = 0;
+        let wsum = 0;
+        for (const opp of combos) {
+            const w = this.comboWeight(opp);
+            const p = this.headToHeadApprox(hero, opp);
+            sum += p * w;
+            wsum += w;
+        }
+        const eq = wsum>0 ? sum/wsum : this.preflopEquity(hero);
+        return parseFloat(eq.toFixed(2));
+    }
+
+    comboWeight(combo) {
+        if (combo.length===2) return 6;
+        return combo.endsWith('s') ? 4 : 12;
+    }
+
+    headToHeadApprox(hero, opp) {
+        const eH = this.preflopEquity(hero);
+        const eO = this.preflopEquity(opp);
+        let p = 50 + (eH - eO) * 1.2;
+        p = Math.max(20, Math.min(80, p));
+        return p;
+    }
+
+    parseRange(text) {
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        const idx = r=> ranks.indexOf(r);
+        const addPairPlus = (r)=> {
+            const i = idx(r);
+            const list = [];
+            for (let k=i; k>=0; k--) list.push(ranks[k]+ranks[k]);
+            return list;
+        };
+        const addNonPairPlus = (hi, lo, sfx)=> {
+            const iHi = idx(hi);
+            const iLo = idx(lo);
+            const list = [];
+            for (let k=iLo; k>iHi; k--) list.push(hi + ranks[k] + sfx);
+            return list;
+        };
+        const parseToken = (t)=> {
+            t = t.trim().toUpperCase();
+            if (!t) return [];
+            const plus = t.endsWith('+');
+            const base = plus ? t.slice(0,-1) : t;
+            if (base.length===2 && base[0]===base[1]) {
+                return plus ? addPairPlus(base[0]) : [base];
+            }
+            const sfx = base.endsWith('S') ? 's' : base.endsWith('O') ? 'o' : '';
+            const core = sfx ? base.slice(0,-1) : base;
+            const hi = core[0];
+            const lo = core[1];
+            if (!hi || !lo) return [];
+            if (plus) {
+                const list = addNonPairPlus(hi, lo, sfx||'o');
+                return list;
+            }
+            if (sfx) return [hi+lo+sfx];
+            return [hi+lo+'s', hi+lo+'o'];
+        };
+        const tokens = text.split(',');
+        const out = [];
+        const set = new Set();
+        for (const tk of tokens) {
+            const arr = parseToken(tk);
+            for (const c of arr) {
+                if (!set.has(c)) { set.add(c); out.push(c); }
+            }
+        }
+        return out;
+    }
+
+    groupCombos(list) {
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        const idx = r=> ranks.indexOf(r);
+        const pairs = list.filter(x=> x.length===2).sort((a,b)=> idx(a[0]) - idx(b[0]));
+        let pairGroup = '';
+        if (pairs.length) {
+            const min = pairs[pairs.length-1];
+            pairGroup = min + '+';
+        }
+        const axo = list.filter(x=> x.startsWith('A') && x.endsWith('o') && x[1] !== 'A').map(x=> x[1]).map(k=> idx(k)).sort((a,b)=> a-b);
+        let axoGroup = '';
+        if (axo.length) {
+            const minK = ranks[axo[0]];
+            axoGroup = 'A' + minK + 'o+';
+        }
+        const axs = list.filter(x=> x.startsWith('A') && x.endsWith('s') && x[1] !== 'A').map(x=> x[1]).map(k=> idx(k)).sort((a,b)=> a-b);
+        let axsGroup = '';
+        if (axs.length) {
+            const minK = ranks[axs[0]];
+            axsGroup = 'A' + minK + 's+';
+        }
+        const specials = [];
+        ['KQo','KQs','QJs','JTs'].forEach(h=>{ if (list.includes(h)) specials.push(h); });
+        const singles = list.filter(x=> !x.endsWith('+') && !['AA','KK','QQ','JJ','TT','99','88','77','66','55','44','33','22'].includes(x) && !x.startsWith('A')); 
+        const merged = [pairGroup, axoGroup, axsGroup].filter(Boolean).concat(specials).concat(singles.slice(0,20));
+        return merged.join(', ');
+    }
+
+    preflopEquity(combo) {
+        const ranks = ['A','K','Q','J','T','9','8','7','6','5','4','3','2'];
+        const val = r => 14 - ranks.indexOf(r);
+        const hi = combo[0];
+        const lo = combo[1];
+        const isPair = hi===lo;
+        const suited = combo.endsWith('s');
+        if (isPair) {
+            const v = val(hi);
+            return Math.min(86, Math.max(50, 45 + v*2.9));
+        }
+        const h = val(hi);
+        const l = val(lo);
+        const gap = Math.abs(ranks.indexOf(hi) - ranks.indexOf(lo));
+        let base = suited ? 30 : 28;
+        let eq = base + h*1.6 + l*0.7;
+        if (gap===1) eq += 1.6;
+        else if (gap===2) eq += 0.8;
+        if (suited) eq += 2.2;
+        if (h>=10 && l>=10) eq += 1.0;
+        if (combo==='A5s') eq += 1.2;
+        return Math.max(35, Math.min(86, parseFloat(eq.toFixed(2))));
     }
 }
 
@@ -360,7 +683,8 @@ document.head.appendChild(styleSheet);
 
 // Initialize the calculator when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
-    new PKOCalculator();
+    const app = new PKOCalculator();
+    app.runTests();
 });
 
 // Expose calculator to global scope for debugging
